@@ -46,6 +46,12 @@ Stop the runtime with `colab --auth oauth2 stop -s train` when done; it bills un
 
 Total cost was about 36 Colab compute units, including preprocessing and evaluation.
 
+**Current release: HiPerGator.**
+- One DynUNet (seed 2026) on one B200, 16 scans, 210 minutes, 13,997 steps at about 0.9 s/step.
+- Same recipe as above: fp32, 160³ patches, batch 2, same augmentation.
+- Run with [hpc/hipergator](../hpc/hipergator/README.md).
+- It replaces the two Colab DynUNets; on an unseen patient it scores Dice 0.71 vs 0.66.
+
 ## Notes
 
 - Preprocessing all 6 scans in parallel (`prepare_data.py`) took about 1 minute on 48 cores.

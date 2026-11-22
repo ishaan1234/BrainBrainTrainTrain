@@ -4,8 +4,8 @@ Segments the brain arteries in a head CT angiography scan and exports them as an
 Input is a DICOM folder, a `.zip` of one, or a NIfTI file. Output is `arteries.stl` (mm, LPS
 coordinates, so it opens aligned with the CT in 3D Slicer) and a binary mask on the original scan grid.
 
-> **Research use only. Not a medical device and not validated for diagnosis.** The released models were
-> trained on 6 labeled scans; see [Accuracy](#accuracy).
+> **Research use only. Not a medical device and not validated for diagnosis.** The released model was
+> trained on 16 labeled scans; see [Accuracy](#accuracy).
 
 ## Install
 
@@ -28,8 +28,8 @@ Outputs in `result/`:
 - `prediction.nii.gz`: binary mask on the original grid
 - `probability.nii.gz`: soft probabilities, only with `--save-prob`
 
-The two DynUNet checkpoints in `models/` are averaged. Point `--models` at one checkpoint (e.g.
-`models/dynunet_s1.pt`, which also resolves its parts) to run one model at half the time.
+`models/` holds one DynUNet (`models/dynunet.pt`, stored as parts). If you put several checkpoints there,
+`predict.py` averages them. `--models` also takes a single checkpoint path.
 
 | Option | Effect |
 |---|---|
@@ -39,6 +39,7 @@ The two DynUNet checkpoints in `models/` are averaged. Point `--models` at one c
 | `--threshold 0.5` | probability cutoff |
 | `--cpu`, `--threads N` | force CPU inference |
 | `--no-crop` | don't crop to the body (the crop only skips air) |
+| `--label mask.nii` | also score the prediction against a ground-truth mask (Dice, precision, recall) |
 
 A GPU takes under a minute per scan. On CPU, expect several minutes per model and about 4 to 8 GB of RAM.
 
@@ -78,12 +79,21 @@ The architectures were compared by training on 4 scans and testing on 2 patients
 | SegResNet | 0.75 | 0.63 |
 | SwinUNETR | 0.71 | 0.57 |
 
-The released models are two DynUNets trained on all 6 scans with different seeds. There is no held-out
-scan left to measure them on, so treat the numbers above as the expected accuracy on a new scan.
+The released model is a DynUNet trained on HiPerGator (B200) on 16 scans for 3.5 h, about 14,000 steps.
+On a patient it never saw it scores:
+
+| Model | Dice | Precision | Recall |
+|---|---|---|---|
+| **Released: 16 scans, ~14k steps** | **0.71** | **0.88** | **0.60** |
+| Previous: 6 scans, ~2k steps | 0.66 | 0.79 | 0.57 |
+
+The model is conservative: what it marks is nearly always artery, but its vessels come out thinner
+than the hand-drawn labels. About two-thirds of the missed voxels are within 1 mm of a vessel it found.
+`--threshold 0.4` gives thicker vessels at some cost in precision.
 
 Known limitations:
-- The training labels cover intracranial arteries only. On scans that include the neck, neck vessels
-  the model finds count as false positives.
+- How far down the neck the training labels go varies between scans, so neck vessels are segmented
+  less consistently than intracranial ones.
 - Thick-slice scans (≥1 mm) segment noticeably worse than 0.3 to 0.6 mm scans.
 
 ## Train your own
@@ -124,7 +134,7 @@ equivalence, STL geometry, augmentation, all three architectures, and an end-to-
 arteryseg/   io.py  preprocess.py  models.py  inference.py  mesh.py  metrics.py  training.py  pipeline.py
 scripts/     predict.py  make_manifest.py  prepare_data.py  train.py  evaluate.py
 hpc/         hipergator/  (Slurm setup, data, training and export scripts)
-models/      dynunet_s1.pt.part00-02  dynunet_s2.pt.part00-02
+models/      dynunet.pt.part00-02
 tests/       test_core.py
 docs/        training.md
 ```
