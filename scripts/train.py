@@ -85,8 +85,13 @@ def main():
     model = M.build_model(a.arch).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=lr_max, weight_decay=1e-4)
     state_path, step, hist, elapsed = out / "state.pt", 0, [], 0.0
-    if state_path.exists() and not a.fresh:
-        st = torch.load(state_path, map_location="cpu", weights_only=False)
+    # Only resume the same run: a different case list, budget or setup means a new run, not a resume.
+    run_key = dict(arch=a.arch, train=sorted(train), minutes=a.minutes, patch=a.patch, batch=a.batch, seed=a.seed)
+    st = torch.load(state_path, map_location="cpu", weights_only=False) if state_path.exists() and not a.fresh else None
+    if st is not None and st.get("run_key") != run_key:
+        print(f"{state_path} is from a different run (cases, budget or settings changed): starting fresh", flush=True)
+        st = None
+    if st is not None:
         model.load_state_dict(st["model"])
         opt.load_state_dict(st["opt"])
         step, hist, elapsed = st["step"], st["hist"], st["elapsed"]
@@ -97,7 +102,7 @@ def main():
 
     def save_state():
         tmp = state_path.with_suffix(".tmp")
-        torch.save(dict(model=model.state_dict(), opt=opt.state_dict(), step=step, hist=hist,
+        torch.save(dict(model=model.state_dict(), opt=opt.state_dict(), step=step, hist=hist, run_key=run_key,
                         elapsed=time.time() - t0, rng=torch.get_rng_state()), tmp)
         tmp.replace(state_path)
 

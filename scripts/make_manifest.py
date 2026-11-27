@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Build cases.json from a folder with one sub-folder per case.
+"""Build cases.json from a messy folder of CTs and artery labels.
 
 python scripts/make_manifest.py raw/ --out cases.json
 
-Each sub-folder (or .zip, which is extracted first) should hold one CT and one binary artery label.
-Files are told apart by their voxel values, not their names: a NIfTI whose values are all 0/1 is
-the label, anything else is the CT. Duplicates (same voxels and grid, e.g. .nii and .nii.gz copies)
-are ignored. Folders with no CT, no
-label, or more than one distinct CT/label are skipped and reported, so check the summary.
+Rules:
+- Every .zip in `raw/` is extracted first. All .nii/.nii.gz files below `raw/` are considered.
+- A file whose voxels are all 0/1 is a label; anything else is a CT. Names don't matter.
+- Byte-identical copies (same grid and voxels, e.g. a .nii and its .nii.gz) count once.
+- Each label is paired with the CT whose grid physically contains it (same voxel size and orientation,
+  label sitting on whole-voxel offsets inside the CT). It does not need to be in the same folder, so a
+  label in "Patient 4 Updated/" pairs with the CT in "004/". Cropped 3D Slicer exports are fine.
+- If one CT has several different labels, the preferred one is: a path containing "updated", then
+  a label from a "Patient N" folder, then any other. A tie at the top is reported and that CT skipped.
+- The case id comes from the CT's folder ("004" -> 004, "Patient 22" -> pat022, "case28" -> case028).
+Everything skipped or overridden is reported at the end, so read the summary.
 """
 import argparse
 import hashlib
@@ -20,31 +26,43 @@ import nibabel as nib
 import numpy as np
 
 
-def content_hash(p: Path) -> str:
-    """Hash of grid + voxel values, so a .nii and its .nii.gz copy compare equal."""
-    img = nib.load(str(p))
-    h = hashlib.sha1(np.asarray(img.affine, np.float32).round(4).tobytes())
-    h.update(str(img.shape).encode())
-    h.update(np.ascontiguousarray(np.asarray(img.dataobj)).tobytes())
-    return h.hexdigest()
-
-
-def is_label(p: Path) -> bool:
-    img = nib.load(str(p))
-    if np.dtype(img.header.get_data_dtype()).kind == "f" and img.header.get_data_dtype() != np.float32:
-        return False
-    x = np.asarray(img.dataobj[::4, ::4, ::4]) if img.ndim == 3 else np.asarray(img.dataobj)
-    return bool(np.isin(np.unique(x), [0, 1]).all())
-
-
 def case_id(name: str) -> str:
-    """'Patient 6' -> pat006, 'case03' -> case003, '084' -> 084, anything else -> sanitized name."""
     m = re.search(r"\d+", name)
     if not m:
         return re.sub(r"\W+", "_", name)
     low = name.lower()
     prefix = "pat" if low.startswith("patient") else "case" if low.startswith("case") else ""
     return f"{prefix}{int(m.group()):03d}"
+
+
+def inspect(p: Path) -> dict:
+    """Read the file once: kind, grid, content hash and (for labels) volume."""
+    img = nib.load(str(p))
+    if img.ndim != 3:
+        return dict(path=p, kind="other")
+    x = np.asarray(img.dataobj)
+    h = hashlib.sha1(np.asarray(img.affine, np.float32).round(4).tobytes() + str(x.shape).encode())
+    h.update(np.ascontiguousarray(x).tobytes())
+    is_label = x.dtype.kind in "biu" and bool(np.isin(np.unique(x[::4, ::4, ::4]), [0, 1]).all())
+    zooms = img.header.get_zooms()[:3]
+    return dict(path=p, kind="label" if is_label else "ct", shape=x.shape, affine=img.affine, hash=h.hexdigest(),
+                ml=float(np.count_nonzero(x) * np.prod(zooms) / 1000) if is_label else None)
+
+
+def contains(ct: dict, lab: dict) -> bool:
+    A, B = ct["affine"], lab["affine"]
+    if not np.allclose(A[:3, :3], B[:3, :3], atol=1e-3):
+        return False
+    off = np.linalg.solve(A[:3, :3], B[:3, 3] - A[:3, 3])
+    if not np.allclose(off, np.round(off), atol=0.05):
+        return False
+    off = np.round(off).astype(int)
+    return bool((off >= 0).all() and (off + np.array(lab["shape"]) <= np.array(ct["shape"])).all())
+
+
+def priority(lab: dict, root: Path) -> int:
+    rel = str(lab["path"].relative_to(root)).lower()
+    return 2 if "updated" in rel else 1 if rel.startswith("patient") else 0
 
 
 def main():
@@ -54,36 +72,57 @@ def main():
     a = ap.parse_args()
     root = Path(a.root).resolve()
     for z in sorted(root.glob("*.zip")):
-        target = root / z.stem
-        if not target.exists():
+        if not (root / z.stem).exists():
             with zipfile.ZipFile(z) as zz:
                 zz.extractall(root)
-    out_dir = Path(a.out).resolve().parent
-    cases, problems = {}, []
-    for d in sorted(p for p in root.iterdir() if p.is_dir()):
-        niis, seen = [], set()
-        for f in sorted(d.rglob("*")):
-            if f.is_file() and f.name.lower().endswith((".nii", ".nii.gz")):
-                h = content_hash(f)
-                if h not in seen:
-                    seen.add(h)
-                    niis.append(f)
-        labels = [f for f in niis if is_label(f)]
-        cts = [f for f in niis if f not in labels]
-        cid = case_id(d.name)
-        if len(cts) != 1 or len(labels) != 1:
-            problems.append(f"{d.name}: {len(cts)} CT(s), {len(labels)} label(s): skipped")
+
+    files = sorted(p for p in root.rglob("*") if p.is_file() and p.name.lower().endswith((".nii", ".nii.gz")))
+    print(f"reading {len(files)} NIfTI files ...", flush=True)
+    items, seen = [], set()
+    for p in files:
+        it = inspect(p)
+        if it["kind"] == "other" or it["hash"] in seen:
             continue
-        ct, lb = nib.load(str(cts[0])), nib.load(str(labels[0]))
-        if [round(float(z), 3) for z in ct.header.get_zooms()[:3]] != [round(float(z), 3) for z in lb.header.get_zooms()[:3]]:
-            problems.append(f"{d.name}: CT and label voxel sizes differ (label is still resampled through its affine)")
-        cases[cid] = dict(image=str(Path(cts[0]).relative_to(out_dir) if cts[0].is_relative_to(out_dir) else cts[0]),
-                          label=str(Path(labels[0]).relative_to(out_dir) if labels[0].is_relative_to(out_dir) else labels[0]))
-        print(f"{cid:8s} CT {cts[0].relative_to(root)}  |  label {labels[0].relative_to(root)}")
+        seen.add(it["hash"])
+        items.append(it)
+    cts = [i for i in items if i["kind"] == "ct"]
+    labels = [i for i in items if i["kind"] == "label"]
+
+    per_ct, orphans = {id(c): [] for c in cts}, []
+    for lab in labels:
+        match = next((c for c in cts if contains(c, lab)), None)
+        if match is None:
+            orphans.append(lab)
+        else:
+            per_ct[id(match)].append(lab)
+
+    out_dir = Path(a.out).resolve().parent
+    rel = lambda p: str(p.relative_to(out_dir)) if p.is_relative_to(out_dir) else str(p)  # noqa: E731
+    cases, notes = {}, []
+    for ct in cts:
+        labs = sorted(per_ct[id(ct)], key=lambda l: -priority(l, root))
+        if not labs:
+            notes.append(f"no label for CT {ct['path'].relative_to(root)}: skipped")
+            continue
+        if len(labs) > 1 and priority(labs[0], root) == priority(labs[1], root):
+            notes.append(f"{ct['path'].relative_to(root)} has several labels of equal priority: skipped "
+                         f"({', '.join(str(l['path'].relative_to(root)) for l in labs)})")
+            continue
+        lab = labs[0]
+        cid = case_id(ct["path"].relative_to(root).parts[0])
+        while cid in cases:
+            cid += "b"
+        cases[cid] = dict(image=rel(ct["path"]), label=rel(lab["path"]))
+        print(f"{cid:8s} CT {ct['path'].relative_to(root)}  |  label {lab['path'].relative_to(root)} ({lab['ml']:.1f} mL)")
+        for other in labs[1:]:
+            notes.append(f"{cid}: using {lab['path'].relative_to(root)} instead of {other['path'].relative_to(root)}")
+    for lab in orphans:
+        notes.append(f"label with no matching CT (upload its CT): {lab['path'].relative_to(root)}")
+
     Path(a.out).write_text(json.dumps(cases, indent=2))
     print(f"\n{len(cases)} cases -> {a.out}")
-    for p in problems:
-        print("  !", p)
+    for n in notes:
+        print("  !", n)
 
 
 if __name__ == "__main__":
