@@ -23,8 +23,12 @@ bash hpc/hipergator/setup.sh           # conda env in /blue, PyTorch CUDA 12.8, 
 ## 2. Data (login node)
 
 ```bash
-bash hpc/hipergator/get_data.sh "https://drive.google.com/drive/folders/<folder-id>"
+bash hpc/hipergator/get_data.sh "https://drive.google.com/drive/folders/<id-1>" "https://drive.google.com/drive/folders/<id-2>"
 ```
+
+Pass one or more Drive folders. The first is saved in `$WORK/raw`, further ones in `$WORK/raw/_drive_<id>/`.
+Labels are matched to CTs by geometry across all of them, so a label can live in a different folder
+or link than its CT. NIfTI and NRRD are both read.
 
 This downloads the folder to `$WORK/raw`, unzips any case zips, and writes `$WORK/cases.json`.
 

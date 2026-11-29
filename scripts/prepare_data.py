@@ -19,7 +19,7 @@ import nibabel as nib
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from arteryseg import preprocess as P  # noqa: E402
+from arteryseg import io, preprocess as P  # noqa: E402
 
 HARD_NEGATIVE_HU = 200.0  # bright voxels that are not artery: bone, calcification
 HARD_STRIDE = 8           # subsample the hard-negative index list to bound memory
@@ -30,11 +30,11 @@ def prepare(job):
     t0 = time.time()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    src = nib.load(img_path)
+    src = io.read_volume(img_path)
     hu, affine = P.to_model_grid(nib.Nifti1Image(np.asarray(src.dataobj, dtype=np.float32), src.affine))
     x = P.normalize(hu)
     del hu
-    lab = nib.load(lbl_path)
+    lab = io.read_volume(lbl_path)
     y = P.label_to_grid(lab, x.shape[1:], affine)
     fg = np.flatnonzero(y.ravel()).astype(np.int64)
     if len(fg) == 0:

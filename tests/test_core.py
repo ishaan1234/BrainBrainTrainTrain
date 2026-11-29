@@ -155,3 +155,13 @@ def test_split_checkpoint_roundtrip(tmp_path):
     [path] = M.find_checkpoints(tmp_path)
     [(net2, _)] = M.load_models([path], torch.device("cpu"))
     assert all(torch.equal(a, b) for a, b in zip(net.state_dict().values(), net2.state_dict().values()))
+
+
+def test_nrrd_reads_like_nifti(tmp_path):
+    sitk = pytest.importorskip("SimpleITK")
+    img = _phantom()
+    nib.save(nib.Nifti1Image(np.asarray(img.dataobj).astype(np.int16), img.affine), str(tmp_path / "ct.nii.gz"))
+    sitk.WriteImage(sitk.ReadImage(str(tmp_path / "ct.nii.gz")), str(tmp_path / "ct.nrrd"))
+    a, b = io.load_ct(tmp_path / "ct.nii.gz"), io.load_ct(tmp_path / "ct.nrrd")
+    np.testing.assert_allclose(b.affine, a.affine, atol=1e-4)
+    np.testing.assert_array_equal(np.asarray(b.dataobj), np.asarray(a.dataobj))

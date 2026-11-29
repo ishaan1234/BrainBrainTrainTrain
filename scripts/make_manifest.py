@@ -4,15 +4,19 @@
 python scripts/make_manifest.py raw/ --out cases.json
 
 Rules:
-- Every .zip in `raw/` is extracted first. All .nii/.nii.gz files below `raw/` are considered.
+- Every .zip in `raw/` is extracted first. All .nii/.nii.gz/.nrrd/.mha files below `raw/` are considered,
+  including extra Drive folders downloaded into `raw/_drive_*/`.
 - A file whose voxels are all 0/1 is a label; anything else is a CT. Names don't matter.
-- Byte-identical copies (same grid and voxels, e.g. a .nii and its .nii.gz) count once.
+- Copies count once: same grid and voxels (e.g. a .nii and its .nii.gz), or the same CT saved again
+  in another format or folder (same grid, same voxels after rounding).
 - Each label is paired with the CT whose grid physically contains it (same voxel size and orientation,
   label sitting on whole-voxel offsets inside the CT). It does not need to be in the same folder, so a
   label in "Patient 4 Updated/" pairs with the CT in "004/". Cropped 3D Slicer exports are fine.
 - If one CT has several different labels, the preferred one is: a path containing "updated", then
-  a label from a "Patient N" folder, then any other. A tie at the top is reported and that CT skipped.
-- The case id comes from the CT's folder ("004" -> 004, "Patient 22" -> pat022, "case28" -> case028).
+  a label from a "Patient N" folder, then any other. Between equals, a label that contains >=95% of
+  the other and covers more wins (the more complete annotation). Otherwise the CT is skipped.
+- The case id comes from the CT's folder ("004" -> 004, "Patient 22" -> pat022, "case28" -> case028), or
+  from its file name when it sits loose in a folder root ("case12_volume.nii.gz" -> case012).
 Everything skipped or overridden is reported at the end, so read the summary.
 """
 import argparse
@@ -22,8 +26,13 @@ from pathlib import Path
 import re
 import zipfile
 
-import nibabel as nib
+import sys
+
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from arteryseg import io  # noqa: E402
+from arteryseg.preprocess import label_to_grid  # noqa: E402
 
 
 def case_id(name: str) -> str:
@@ -37,7 +46,7 @@ def case_id(name: str) -> str:
 
 def inspect(p: Path) -> dict:
     """Read the file once: kind, grid, content hash and (for labels) volume."""
-    img = nib.load(str(p))
+    img = io.read_volume(p)
     if img.ndim != 3:
         return dict(path=p, kind="other")
     x = np.asarray(img.dataobj)
@@ -46,6 +55,7 @@ def inspect(p: Path) -> dict:
     is_label = x.dtype.kind in "biu" and bool(np.isin(np.unique(x[::4, ::4, ::4]), [0, 1]).all())
     zooms = img.header.get_zooms()[:3]
     return dict(path=p, kind="label" if is_label else "ct", shape=x.shape, affine=img.affine, hash=h.hexdigest(),
+                thumb=None if is_label else np.round(x[::4, ::4, ::4].astype(np.float32)),
                 ml=float(np.count_nonzero(x) * np.prod(zooms) / 1000) if is_label else None)
 
 
@@ -58,6 +68,18 @@ def contains(ct: dict, lab: dict) -> bool:
         return False
     off = np.round(off).astype(int)
     return bool((off >= 0).all() and (off + np.array(lab["shape"]) <= np.array(ct["shape"])).all())
+
+
+def more_complete(ct: dict, a: dict, b: dict):
+    """The label that contains >=95% of the other and is larger, or None."""
+    A = label_to_grid(io.read_volume(a["path"]), ct["shape"], ct["affine"]) > 0
+    B = label_to_grid(io.read_volume(b["path"]), ct["shape"], ct["affine"]) > 0
+    ab = np.count_nonzero(A & B)
+    for big, small, nb, ns in ((a, b, A, B), (b, a, B, A)):
+        if ab >= 0.95 * np.count_nonzero(ns) and np.count_nonzero(nb) > np.count_nonzero(ns):
+            big["won"] = True
+            return big
+    return None
 
 
 def priority(lab: dict, root: Path) -> int:
@@ -76,16 +98,28 @@ def main():
             with zipfile.ZipFile(z) as zz:
                 zz.extractall(root)
 
-    files = sorted(p for p in root.rglob("*") if p.is_file() and p.name.lower().endswith((".nii", ".nii.gz")))
-    print(f"reading {len(files)} NIfTI files ...", flush=True)
-    items, seen = [], set()
+    files = sorted(p for p in root.rglob("*") if p.is_file() and io.is_volume(p))
+    print(f"reading {len(files)} volume files ...", flush=True)
+    items, seen, dup_notes = [], {}, []
     for p in files:
         it = inspect(p)
-        if it["kind"] == "other" or it["hash"] in seen:
+        if it["kind"] == "other":
             continue
-        seen.add(it["hash"])
+        if it["hash"] in seen:
+            first = seen[it["hash"]]
+            if it["kind"] == "ct" and first.parent != p.parent:
+                dup_notes.append(f"identical CT in two places, using {first.relative_to(root)}, ignoring {p.relative_to(root)}")
+            continue
+        seen[it["hash"]] = p
         items.append(it)
-    cts = [i for i in items if i["kind"] == "ct"]
+    cts = []
+    for c in (i for i in items if i["kind"] == "ct"):
+        same = next((k for k in cts if k["shape"] == c["shape"] and np.allclose(k["affine"], c["affine"], atol=1e-2)
+                     and np.mean(k["thumb"] == c["thumb"]) > 0.99), None)
+        if same:
+            dup_notes.append(f"same CT twice, using {same['path'].relative_to(root)}, ignoring {c['path'].relative_to(root)}")
+        else:
+            cts.append(c)
     labels = [i for i in items if i["kind"] == "label"]
 
     per_ct, orphans = {id(c): [] for c in cts}, []
@@ -98,18 +132,26 @@ def main():
 
     out_dir = Path(a.out).resolve().parent
     rel = lambda p: str(p.relative_to(out_dir)) if p.is_relative_to(out_dir) else str(p)  # noqa: E731
-    cases, notes = {}, []
+    cases, notes = {}, list(dup_notes)
     for ct in cts:
         labs = sorted(per_ct[id(ct)], key=lambda l: -priority(l, root))
         if not labs:
             notes.append(f"no label for CT {ct['path'].relative_to(root)}: skipped")
             continue
         if len(labs) > 1 and priority(labs[0], root) == priority(labs[1], root):
+            winner = more_complete(ct, labs[0], labs[1])
+            if winner is not None:
+                labs = [winner] + [l for l in labs if l is not winner]
+        if len(labs) > 1 and priority(labs[0], root) == priority(labs[1], root) and not labs[0].get("won"):
             notes.append(f"{ct['path'].relative_to(root)} has several labels of equal priority: skipped "
                          f"({', '.join(str(l['path'].relative_to(root)) for l in labs)})")
             continue
         lab = labs[0]
-        cid = case_id(ct["path"].relative_to(root).parts[0])
+        parent = ct["path"].parent
+        if parent == root or parent.name.startswith("_drive_"):  # loose file: name the case after the file
+            cid = case_id(re.sub(r"(_volume|_image|_ct)?\.(nii(\.gz)?|nrrd|nhdr|mha|mhd)$", "", ct["path"].name, flags=re.I))
+        else:
+            cid = case_id(ct["path"].relative_to(root).parts[0])
         while cid in cases:
             cid += "b"
         cases[cid] = dict(image=rel(ct["path"]), label=rel(lab["path"]))
