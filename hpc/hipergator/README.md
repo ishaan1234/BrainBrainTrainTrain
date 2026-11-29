@@ -35,34 +35,43 @@ This downloads the folder to `$WORK/raw`, unzips any case zips, and writes `$WOR
 CT and label are told apart by their voxel values, not their names. Folders with no CT are listed as
 skipped. Read that list before training.
 
-## 3. Train (submits everything)
+## 3. Train: two losses side by side (submits everything)
 
 ```bash
 bash hpc/hipergator/run_all.sh
 squeue -u $USER
-tail -f /blue/<group>/$USER/arteryseg/artery-train-<jobid>_0.log
 ```
+
+Two DynUNets train in parallel, one B200 each. They use the same seed and the same number of steps,
+so they see identical patches, augmentations and starting weights. Only the loss differs:
+
+| Model | Loss |
+|---|---|
+| `final_og_loss.pt` | batch soft Dice + BCE (the released model's recipe) |
+| `final_harsha_loss.pt` | 0.5 CE + 0.25 Dice + 0.25 clDice + 0.5 Skeleton Recall (Gator loss study) |
+
+The cases in `VAL_CASES` (6 by default) are held out of both and used to compare them.
 
 | Job | Resources | What it does |
 |---|---|---|
-| `artery-prep` | CPU, about 10 min | resamples each case to 0.5 mm and writes `$WORK/cache` |
-| `artery-train` | 1 GPU per seed | trains `TRAIN_MINUTES` per model (default 3.5 h), one model by default (set `SEEDS` for more, in parallel) |
-| `artery-export` | 1 GPU | runs after training; writes `$WORK/models` and `$WORK/export` |
+| `artery-prep` | CPU, about 10 to 20 min | resamples each case to 0.5 mm and writes `$WORK/cache` |
+| `artery-train` | 1 GPU per loss | `TRAIN_STEPS` steps each (default 14,000); scores the held-out cases every hour in its log |
+| `artery-export` | 1 GPU | runs after both; writes `$WORK/models/final_<loss>_loss.pt` and `$WORK/export/comparison.md` |
 
-Export output:
-- `$WORK/models`: checkpoints, split into GitHub-sized parts
-- `$WORK/export`: one STL per case plus `metrics.json`
+`comparison.md` shows, for each model, on the raw mask and after removing blobs under 10 mm³:
+- Dice, precision, recall
+- clDice
+- thin-vessel recall
+- broken pieces and stray fragments
+
+`$WORK/export` also has one STL per model per held-out case, to look at in 3D Slicer.
 
 **Restarts.** Training saves its full state every 10 minutes. If a job hits its time limit, it
-requeues itself and continues where it stopped, and the LR schedule picks up at the same point.
-You can also cancel it and run `run_all.sh --skip-prep` later to resume.
+requeues itself and continues where it stopped. A run with different cases, losses or settings starts
+fresh instead of resuming.
 
-**Speed.** In fp32, an A100 is much slower than a B200, roughly 4x. Use B200 if your group has it:
-set `GPU_PARTITION`/`GPU_GRES` in `config.sh` and check `sinfo -s` for the partition names.
-
-The time budget is fixed, so a slower GPU gets fewer steps in the same time. Raise `TRAIN_MINUTES`
-for more steps; each job runs 20 h and requeues itself to continue. Check the log's `sec_per_step` after
-the first hour to see what a day buys you.
+**Speed.** On a B200 the og loss runs at about 0.9 s/step. The harsha loss is slower, because of
+the soft skeletons and the tube built in the data loader. Check `sec_per_step` in each log.
 
 ## 4. Use the new models
 
@@ -91,6 +100,8 @@ The `.part` files are under 50 MB each, so they push without Git LFS.
 | `GROUP`, `QOS` | `gaitor_club` | your allocation; `QOS=$GROUP-b` uses burst |
 | `WORK` | `/blue/$GROUP/$USER/arteryseg` | everything lives here (not `/home`, which is small) |
 | `GPU_PARTITION`, `GPU_GRES` | `hpg-b200`, `b200:1` | GPU type |
-| `TRAIN_MINUTES` | 210 | training time per model (override per run: `TRAIN_MINUTES=480 bash hpc/hipergator/run_all.sh`) |
-| `SEEDS` | `2026` | one model per seed; `"2026 7"` trains two in parallel and predict.py averages them |
+| `LOSSES` | `og harsha` | one parallel GPU job per loss |
+| `TRAIN_STEPS` | 14000 | steps per model (override per run: `TRAIN_STEPS=20000 bash hpc/hipergator/run_all.sh`) |
+| `VAL_CASES` | `pat035,093,161,case012,pat097,026` | held out of training, used for the comparison |
+| `SEED` | 2026 | shared by all losses |
 | `PATCH`, `BATCH` | 160, 2 | same as the released models |

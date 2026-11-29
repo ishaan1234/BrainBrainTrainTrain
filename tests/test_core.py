@@ -165,3 +165,57 @@ def test_nrrd_reads_like_nifti(tmp_path):
     a, b = io.load_ct(tmp_path / "ct.nii.gz"), io.load_ct(tmp_path / "ct.nrrd")
     np.testing.assert_allclose(b.affine, a.affine, atol=1e-4)
     np.testing.assert_array_equal(np.asarray(b.dataobj), np.asarray(a.dataobj))
+
+
+def _tube_volume():
+    y = np.zeros((40, 40, 40), np.uint8)
+    y[18:23, 18:23, 4:36] = 1                       # a straight vessel along z
+    return y
+
+
+def test_skeleton_tube_inside_label_and_thin():
+    from arteryseg.losses import skeleton_tube
+    y = _tube_volume()
+    t = skeleton_tube(y)
+    assert t.any() and not (t & (1 - y)).any()       # cut to the label
+    assert t.sum() < y.sum()                          # thinner than the vessel
+
+
+def test_gator_loss_behaves():
+    from arteryseg.losses import gator_final_loss, harsha_loss, skeleton_tube
+    y = torch.from_numpy(_tube_volume()).float()[None, None]
+    tube = torch.from_numpy(skeleton_tube(_tube_volume())).float()[None, None]
+    good = (y * 20 - 10).requires_grad_()             # confident, correct logits
+    bad = torch.zeros_like(y, requires_grad=True)     # p = 0.5 everywhere
+    lg, parts = gator_final_loss(good, y, tube)
+    lb, _ = gator_final_loss(bad, y, tube)
+    assert lg < 0.05 < lb and all(torch.isfinite(v) for v in parts.values())
+    lb.backward()
+    assert torch.isfinite(bad.grad).all() and bad.grad.abs().sum() > 0
+    z6 = torch.stack([bad.detach()] * 4, 1).requires_grad_()   # deep-supervision shaped output
+    loss, _ = harsha_loss(z6, y, tube)
+    loss.backward()
+    assert torch.isfinite(z6.grad).all()
+
+
+def test_gpu_augment_warps_tube_with_label():
+    from arteryseg.losses import skeleton_tube
+    S, Pt = crop_size(32), 32
+    y = np.zeros((S, S, S), np.uint8)
+    y[S // 2 - 3:S // 2 + 4, S // 2 - 3:S // 2 + 4, :] = 1  # odd width: Lee thinning erases even square bars
+    t = torch.from_numpy(skeleton_tube(y))[None, None].repeat(2, 1, 1, 1, 1)
+    yy = torch.from_numpy(y)[None, None].repeat(2, 1, 1, 1, 1)
+    x = torch.rand(2, 3, S, S, S).half()
+    _, ya, ta = gpu_augment(x, yy, Pt, aug=True, tube=t)
+    assert ta.shape == ya.shape and ta.sum() > 0 and (ta <= ya).all()
+
+
+def test_topology_scores():
+    from arteryseg.metrics import topology_scores
+    y = _tube_volume().astype(bool)
+    perfect = topology_scores(y, y, 0.5)
+    assert perfect["cldice"] > 0.99 and perfect["broken_pieces"] == 0 and perfect["stray_fragments"] == 0
+    broken = y.copy(); broken[:, :, 20] = False
+    speck = y.copy(); speck[2:4, 2:4, 2:4] = True
+    assert topology_scores(broken, y, 0.5)["broken_pieces"] == 1
+    assert topology_scores(speck, y, 0.5)["stray_fragments"] == 1

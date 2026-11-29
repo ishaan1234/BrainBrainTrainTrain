@@ -108,6 +108,9 @@ python scripts/evaluate.py --records data/cache/records.json --models runs/dynun
 ```
 
 - Labels may be on a cropped sub-grid, e.g. 3D Slicer segment exports; they are placed using their affines.
+- `--loss og` (default) is batch soft Dice + BCE; `--loss harsha` is 0.5 CE + 0.25 Dice + 0.25 clDice +
+  0.5 Skeleton Recall (`arteryseg/losses.py`). `--steps N` trains for a fixed step count.
+  `evaluate.py --compare` scores models side by side, adding topology metrics.
 - `train.py` uses GPU-side augmentation: rotation, scaling, left-right flip, contrast, gamma, noise,
   and thick-slice simulation.
 - It runs on a wall-clock budget with a time-based cosine LR schedule.

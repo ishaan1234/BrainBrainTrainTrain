@@ -6,6 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset
 
+from .losses import deep_supervision_loss, seg_loss, skeleton_tube  # noqa: F401  (re-exported)
+
 
 class Crops(Dataset):
     """Oversized random crops (headroom for rotation/scaling) from preprocessed cases.
@@ -14,8 +16,9 @@ class Crops(Dataset):
     calcification), the rest on random tissue. Each index has its own RNG stream, so sampling is
     reproducible regardless of the number of workers."""
 
-    def __init__(self, records, size: int, seed: int, p_fg: float = 0.5, p_hard: float = 0.2):
+    def __init__(self, records, size: int, seed: int, p_fg: float = 0.5, p_hard: float = 0.2, tube: bool = False):
         self.records, self.size, self.seed, self.p_fg, self.p_hard = records, size, seed, p_fg, p_hard
+        self.tube = tube  # also return the Skeleton Recall tube of the crop (CPU work, done in loader workers)
         self._arrays = {}
 
     def __len__(self):
@@ -52,6 +55,8 @@ class Crops(Dataset):
         d = tuple(slice(int(a), int(b)) for a, b in zip(dst_lo, dst_hi))
         xs[(slice(None),) + d] = x[(slice(None),) + s]
         ys[d] = y[s]
+        if self.tube:
+            return torch.from_numpy(xs), torch.from_numpy(ys)[None], torch.from_numpy(skeleton_tube(ys))[None]
         return torch.from_numpy(xs), torch.from_numpy(ys)[None]
 
 
@@ -69,13 +74,14 @@ def rot_matrices(angles: torch.Tensor) -> torch.Tensor:
     return rz @ ry @ rx
 
 
-def gpu_augment(x: torch.Tensor, y: torch.Tensor, patch: int, aug: bool = True):
+def gpu_augment(x: torch.Tensor, y: torch.Tensor, patch: int, aug: bool = True, tube: torch.Tensor = None):
     """(B,C,S,S,S) fp16 crops + (B,1,S,S,S) uint8 labels -> (B,C,P,P,P), (B,1,P,P,P) float32.
 
     Random rotation (±15°, p=.7), isotropic scale (0.85-1.15, p=.7), left-right flip, contrast
     scale/shift, gamma on the vessel channel, Gaussian noise, and thick-slice simulation along z."""
     B, dev, S = x.shape[0], x.device, x.shape[-1]
     x, y = x.float(), y.float()
+    tube = tube.float() if tube is not None else None
     if aug:
         ang = (torch.rand(B, 3, device=dev) * 2 - 1) * math.radians(15) * (torch.rand(B, 1, device=dev) < 0.7)
         sc = torch.where(torch.rand(B, device=dev) < 0.7, torch.empty(B, device=dev).uniform_(0.85, 1.15),
@@ -87,11 +93,15 @@ def gpu_augment(x: torch.Tensor, y: torch.Tensor, patch: int, aug: bool = True):
     grid = F.affine_grid(theta, (B, 1, patch, patch, patch), align_corners=False)
     x = F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=False)
     y = (F.grid_sample(y, grid, mode="bilinear", padding_mode="zeros", align_corners=False) >= 0.5).float()
+    if tube is not None:  # same warp as the label, then cut back to the warped label
+        tube = (F.grid_sample(tube, grid, mode="bilinear", padding_mode="zeros", align_corners=False) >= 0.5).float() * y
     if not aug:
-        return x, y
+        return (x, y) if tube is None else (x, y, tube)
 
     flip = (torch.rand(B, device=dev) < 0.5)[:, None, None, None, None]  # RAS axis 0 = left-right
     x, y = torch.where(flip, x.flip(2), x), torch.where(flip, y.flip(2), y)
+    if tube is not None:
+        tube = torch.where(flip, tube.flip(2), tube)
     x = x * torch.empty(B, 1, 1, 1, 1, device=dev).uniform_(0.9, 1.1) \
         + torch.empty(B, 1, 1, 1, 1, device=dev).uniform_(-0.05, 0.05)
     gamma = torch.where(torch.rand(B, device=dev) < 0.3, torch.empty(B, device=dev).uniform_(0.7, 1.5),
@@ -104,22 +114,7 @@ def gpu_augment(x: torch.Tensor, y: torch.Tensor, patch: int, aug: bool = True):
             k = int(patch / float(torch.empty(()).uniform_(1.5, 2.5)))
             xi = F.interpolate(x[i:i + 1], size=(patch, patch, k), mode="trilinear", align_corners=False)
             x[i:i + 1] = F.interpolate(xi, size=(patch, patch, patch), mode="trilinear", align_corners=False)
-    return x.clamp(0, 1), y
-
-
-def seg_loss(z: torch.Tensor, y: torch.Tensor):
-    """Batch soft Dice + BCE. Returns (loss, dice_loss)."""
-    p = torch.sigmoid(z)
-    dice = 1 - (2 * (p * y).sum() + 1e-5) / (p.sum() + y.sum() + 1e-5)
-    return dice + F.binary_cross_entropy_with_logits(z, y), dice
-
-
-def deep_supervision_loss(z: torch.Tensor, y: torch.Tensor):
-    """DynUNet training output (B, heads, C, D, H, W): heads weighted 1, 1/2, 1/4, ... (normalized)."""
-    w = torch.tensor([0.5 ** i for i in range(z.shape[1])], device=z.device)
-    w = w / w.sum()
-    parts = [seg_loss(z[:, i], y) for i in range(z.shape[1])]
-    return sum(wi * p[0] for wi, p in zip(w, parts)), parts[0][1]
+    return (x.clamp(0, 1), y) if tube is None else (x.clamp(0, 1), y, tube)
 
 
 def cosine_lr(frac: float, lr_max: float, warmup: float = 0.03, lr_min: float = 1e-6) -> float:

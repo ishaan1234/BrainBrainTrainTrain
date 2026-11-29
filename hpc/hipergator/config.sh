@@ -14,9 +14,16 @@ export GPU_PARTITION="${GPU_PARTITION:-hpg-b200}"
 export GPU_GRES="${GPU_GRES:-b200:1}"
 export CPU_PARTITION="${CPU_PARTITION:-hpg-default}"
 
-# Training: DynUNet, same recipe as the best model (fp32, 160^3 patches, batch 2, augmentation).
-export TRAIN_MINUTES="${TRAIN_MINUTES:-210}"    # training time per model (3.5 h); the LR schedule spans exactly this
-export SEEDS="${SEEDS:-2026}"                   # one model per seed; e.g. "2026 7" trains two and predict.py averages them
+# Training: DynUNet, same recipe as the released model (fp32, 160^3 patches, batch 2, augmentation).
+# One GPU job per loss, run in parallel, same seed, so both see identical data and differ only in the loss:
+#   og     = batch soft Dice + BCE (what the released model used)  -> models/final_og_loss.pt
+#   harsha = 0.5 CE + 0.25 Dice + 0.25 clDice + 0.5 Skeleton Recall  -> models/final_harsha_loss.pt
+export LOSSES="${LOSSES:-og harsha}"
+export SEED="${SEED:-2026}"
+export TRAIN_STEPS="${TRAIN_STEPS:-14000}"      # same number of steps for every loss (the released model: ~14k)
+export SEC_PER_STEP="${SEC_PER_STEP:-1.3}"      # only for the job time limit; jobs requeue and resume past it
+# Held out of training for both models and used to compare them (case ids from cases.json).
+export VAL_CASES="${VAL_CASES:-pat035,093,161,case012,pat097,026}"
 export PATCH="${PATCH:-160}"
 export BATCH="${BATCH:-2}"
 
