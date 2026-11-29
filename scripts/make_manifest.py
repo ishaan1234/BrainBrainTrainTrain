@@ -16,7 +16,8 @@ Rules:
   a label from a "Patient N" folder, then any other. Between equals, a label that contains >=95% of
   the other and covers more wins (the more complete annotation). Otherwise the CT is skipped.
 - The case id comes from the CT's folder ("004" -> 004, "Patient 22" -> pat022, "case28" -> case028), or
-  from its file name when it sits loose in a folder root ("case12_volume.nii.gz" -> case012).
+  from its file name when it sits loose in a folder root ("case12_volume.nii.gz" -> case012). When a
+  folder holds two labeled CTs, a CT whose label lives in another folder is named after that folder.
 Everything skipped or overridden is reported at the end, so read the summary.
 """
 import argparse
@@ -133,6 +134,10 @@ def main():
     out_dir = Path(a.out).resolve().parent
     rel = lambda p: str(p.relative_to(out_dir)) if p.is_relative_to(out_dir) else str(p)  # noqa: E731
     cases, notes = {}, list(dup_notes)
+    shared = {}  # folders holding more than one labeled CT: name those cases after their label's folder
+    for ct in cts:
+        if per_ct[id(ct)]:
+            shared[ct["path"].parent] = shared.get(ct["path"].parent, 0) + 1
     for ct in cts:
         labs = sorted(per_ct[id(ct)], key=lambda l: -priority(l, root))
         if not labs:
@@ -152,6 +157,12 @@ def main():
             cid = case_id(re.sub(r"(_volume|_image|_ct)?\.(nii(\.gz)?|nrrd|nhdr|mha|mhd)$", "", ct["path"].name, flags=re.I))
         else:
             cid = case_id(ct["path"].relative_to(root).parts[0])
+            lab_dir = lab["path"].relative_to(root).parts[0]
+            if shared.get(parent, 0) > 1 and lab_dir != ct["path"].relative_to(root).parts[0] \
+                    and lab["path"].parent != root and not lab_dir.startswith("_drive_"):
+                cid = case_id(lab_dir)
+                notes.append(f"{cid}: its CT {ct['path'].relative_to(root)} sits in another case's folder "
+                             f"(matched by geometry to {lab['path'].relative_to(root)})")
         while cid in cases:
             cid += "b"
         cases[cid] = dict(image=rel(ct["path"]), label=rel(lab["path"]))
