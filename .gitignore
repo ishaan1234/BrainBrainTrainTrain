@@ -16,6 +16,8 @@ cases.json
 *.pt
 *.pt.part*
 !models/*.pt.part*
+!models/candidates/
+!models/candidates/*.pt.part*
 
 __pycache__/
 *.egg-info/

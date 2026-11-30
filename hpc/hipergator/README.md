@@ -73,7 +73,37 @@ fresh instead of resuming.
 **Speed.** On a B200 the og loss runs at about 0.9 s/step. The harsha loss is slower, because of
 the soft skeletons and the tube built in the data loader. Check `sec_per_step` in each log.
 
-## 4. Use the new models
+## 4. Results: scores, curves, and where to send them
+
+```bash
+bash hpc/hipergator/results.sh
+```
+
+This prints `$WORK/export/comparison.md` and draws `$WORK/export/curves.png`:
+- training loss
+- held-out Dice over time, mean and per case
+- learning rate
+- speed
+- gradient norm
+
+Open the PNG and the per-model STLs in Open OnDemand's file browser, which can also download them.
+
+**To GitHub:**
+
+```bash
+bash hpc/hipergator/publish_github.sh                   # both models as candidates + comparison + curves
+bash hpc/hipergator/publish_github.sh --promote harsha  # ...and make that model the default
+```
+
+- Candidates go to `models/candidates/` and are never averaged into the default model.
+- `comparisons/<date>/` gets the table (without case names) and the curves.
+- Scans, labels and STLs are never pushed.
+- `git push` asks for your GitHub username and, as the password, a personal access token.
+
+**To Google Drive** (everything, STLs included): run `bash hpc/hipergator/upload_drive.sh`. It uses
+`rclone`, which needs a one-time login; the steps are at the top of the script.
+
+## 5. Use the new models
 
 Segment a scan on HiPerGator:
 
