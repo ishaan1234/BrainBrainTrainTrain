@@ -7,14 +7,21 @@
 # Never pushed: scans, labels, STLs or per-case metrics (the repo is public).
 # The push asks for your GitHub username and, as the password, a personal access token with write
 # access to this repo (github.com -> Settings -> Developer settings -> Personal access tokens).
+# Needs your git identity set (git config --global user.name / user.email); it never invents one.
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 PROMOTE=""
 [[ "${1:-}" == --promote ]] && PROMOTE="${2:?--promote needs a loss name, e.g. og or harsha}"
 cd "$REPO"
 git pull --ff-only
-git config user.name >/dev/null || git config user.name "$USER"
-git config user.email >/dev/null || git config user.email "$USER@users.noreply.github.com"
+if ! git config user.email >/dev/null; then
+  # Never guess: a made-up <name>@users.noreply.github.com links the commit to whichever GitHub account
+  # happens to have that name. Use your own address from github.com/settings/emails.
+  echo "No git identity on this machine. Set yours once, then re-run:"
+  echo "  git config --global user.name \"Your Name\""
+  echo "  git config --global user.email \"<id>+<github-username>@users.noreply.github.com\""
+  exit 1
+fi
 
 mkdir -p models/candidates
 n=0
@@ -36,16 +43,15 @@ if [[ -f "$WORK/export/comparison.md" ]]; then
 fi
 for f in curves.png curves.csv; do [[ -f "$WORK/export/$f" ]] && cp "$WORK/export/$f" "$DEST/"; done
 
-if [[ -n "$PROMOTE" ]]; then
-  src=(models/candidates/final_${PROMOTE}_loss.pt.part*)
-  [[ -e "${src[0]}" ]] || { echo "no candidate for '$PROMOTE'"; exit 1; }
-  git rm -q --ignore-unmatch models/*.pt.part*
-  for p in "${src[@]}"; do cp "$p" "models/dynunet.pt.${p##*.pt.}"; done
-  echo "default model is now the $PROMOTE-loss model"
-fi
-
 git add models "$DEST"
-if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
-git commit -q -m "Models and comparison from $(date +%Y-%m-%d) (${LOSSES// /, }${PROMOTE:+; default: $PROMOTE})"
-git push
-echo "pushed: $(git log --oneline -1)"
+if ! git diff --cached --quiet; then
+  git commit -q -m "Models and comparison from $(date +%Y-%m-%d) (${LOSSES// /, })"
+fi
+if [[ -n "$(git log --oneline '@{u}..' 2>/dev/null)" ]]; then   # also retries a push that failed last time
+  git push
+  echo "pushed: $(git log --oneline -1)"
+else
+  echo "nothing new to push"
+fi
+[[ -n "$PROMOTE" ]] && bash scripts/promote_model.sh "$PROMOTE"
+exit 0

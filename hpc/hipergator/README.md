@@ -99,6 +99,10 @@ bash hpc/hipergator/publish_github.sh --promote harsha  # ...and make that model
 - `comparisons/<date>/` gets the table (without case names) and the curves.
 - Scans, labels and STLs are never pushed.
 - `git push` asks for your GitHub username and, as the password, a personal access token.
+- It needs your git identity set once on HiPerGator, using your own GitHub no-reply address from
+  github.com/settings/emails:
+  `git config --global user.name "Your Name"` and `git config --global user.email "<id>+<user>@users.noreply.github.com"`.
+- Anyone can promote a candidate from their own clone: `bash scripts/promote_model.sh og` (or `harsha`).
 
 **To Google Drive** (everything, STLs included): run `bash hpc/hipergator/upload_drive.sh`. It uses
 `rclone`, which needs a one-time login; the steps are at the top of the script.
