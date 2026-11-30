@@ -9,6 +9,10 @@ shopt -s nullglob
 src=(models/candidates/final_${NAME}_loss.pt.part*)
 [[ ${#src[@]} -gt 0 ]] || { echo "no models/candidates/final_${NAME}_loss.pt.part* in this clone"; exit 1; }
 git config user.email >/dev/null || { echo "Set your git identity first: git config --global user.name ... / user.email ..."; exit 1; }
+[[ "$(git branch --show-current)" == main ]] || {
+  echo "Run this on the main branch (you are on '$(git branch --show-current)'): git checkout main && git pull"; exit 1; }
+echo "Committing as: $(git config user.name) <$(git config user.email)>   (wrong? git config --global user.name/user.email, and"
+echo "  check no repo-level override: git config --local --get user.email)"
 git pull --ff-only
 git rm -q --ignore-unmatch models/*.pt.part*
 for p in "${src[@]}"; do cp "$p" "models/dynunet.pt.${p##*.pt.}"; done

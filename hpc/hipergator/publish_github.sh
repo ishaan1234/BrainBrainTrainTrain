@@ -13,7 +13,6 @@ source "$(dirname "$0")/config.sh"
 PROMOTE=""
 [[ "${1:-}" == --promote ]] && PROMOTE="${2:?--promote needs a loss name, e.g. og or harsha}"
 cd "$REPO"
-git pull --ff-only
 if ! git config user.email >/dev/null; then
   # Never guess: a made-up <name>@users.noreply.github.com links the commit to whichever GitHub account
   # happens to have that name. Use your own address from github.com/settings/emails.
@@ -22,6 +21,11 @@ if ! git config user.email >/dev/null; then
   echo "  git config --global user.email \"<id>+<github-username>@users.noreply.github.com\""
   exit 1
 fi
+[[ "$(git branch --show-current)" == main ]] || {
+  echo "Run this on the main branch (you are on '$(git branch --show-current)'): git checkout main && git pull"; exit 1; }
+echo "Committing as: $(git config user.name) <$(git config user.email)>   (wrong? git config --global user.name/user.email, and"
+echo "  check no repo-level override: git config --local --get user.email)"
+git pull --ff-only
 
 mkdir -p models/candidates
 n=0

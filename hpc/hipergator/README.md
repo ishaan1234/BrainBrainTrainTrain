@@ -14,7 +14,7 @@ an STL per case.
 ```bash
 ssh <gatorlink>@hpg.rc.ufl.edu
 mkdir -p /blue/<group>/$USER/arteryseg && cd /blue/<group>/$USER/arteryseg
-git clone -b hipergator https://github.com/ishaan1234/BrainBrainTrainTrain.git
+git clone https://github.com/ishaan1234/BrainBrainTrainTrain.git
 cd BrainBrainTrainTrain
 nano hpc/hipergator/config.sh          # set GROUP (run `id -gn` if unsure); pick the GPU type
 bash hpc/hipergator/setup.sh           # conda env in /blue, PyTorch CUDA 12.8, this package
